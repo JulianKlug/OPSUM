@@ -4,6 +4,8 @@
     "restrict_to_first_event": 0,
     "add_lag_features": true,
     "add_rolling_features": true,
+    "add_nihss_delta_features": true,
+    "nihss_std": 6.71274620009156,
     "max_depth": [2, 5],
     "n_estimators": [200],
     "learning_rate": [0.02, 0.08],

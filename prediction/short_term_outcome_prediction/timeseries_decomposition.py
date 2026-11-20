@@ -11,6 +11,26 @@ from random import shuffle
 
 from prediction.utils.utils import aggregate_features_over_time
 
+# NIHSS channel used for NIHSS delta features
+NIHSS_FEATURE_NAME = 'max_NIHSS'
+# Channel holding feature names in 4D split arrays (n_samples, n_ts, n_features, channels)
+FEATURE_NAME_CHANNEL = 2
+
+
+def _nihss_delta_kwargs(timeseries, nihss_std):
+    """
+    Resolve NIHSS column and normalised point size for aggregate_features_over_time.
+    nihss_std: original std of NIHSS_FEATURE_NAME from preprocessing normalisation_parameters.csv,
+    so one NIHSS point = 1 / nihss_std in normalised units (e.g. std 6.71 -> 0.149).
+    """
+    if nihss_std is None:
+        raise ValueError('add_nihss_delta_features requires nihss_std')
+
+    feature_names = list(timeseries[0, 0, :, FEATURE_NAME_CHANNEL])
+    return dict(add_nihss_delta_features=True,
+                nihss_index=feature_names.index(NIHSS_FEATURE_NAME),
+                nihss_point=1 / nihss_std)
+
 
 def decompose_and_label_timeseries(timeseries: np.ndarray, y_df: pd.DataFrame, target_time_to_outcome: int = 6, 
                                    target_interval=True, restrict_to_first_event=False):
@@ -155,10 +175,15 @@ def decompose_timeseries(timeseries: np.ndarray, target_timeseries_length: int =
 
 def aggregate_and_label_timeseries(timeseries, y_df, target_time_to_outcome=6,
                                    target_interval=True, restrict_to_first_event=False,
-                                   add_lag_features=False, add_rolling_features=False):
+                                   add_lag_features=False, add_rolling_features=False,
+                                   add_nihss_delta_features=False, nihss_std=None):
     all_subj_labels = []
     all_subj_data = []
     n_timepoints = timeseries.shape[1]
+
+    # Resolve NIHSS column once (feature names only available in 4D input)
+    nihss_kwargs = _nihss_delta_kwargs(timeseries, nihss_std) if add_nihss_delta_features else {}
+
     for idx, cid in enumerate(timeseries[:, 0, 0, 0]):
         x_data = timeseries[None, idx, :, :, -1].astype('float32')
         if cid not in y_df.case_admission_id.values:
@@ -192,7 +217,8 @@ def aggregate_and_label_timeseries(timeseries, y_df, target_time_to_outcome=6,
 
         x_data, _ = aggregate_features_over_time(x_data, np.array([None]), moving_average=False,
                                                     add_lag_features=add_lag_features,
-                                                    add_rolling_features=add_rolling_features)
+                                                    add_rolling_features=add_rolling_features,
+                                                    **nihss_kwargs)
         all_subj_labels.append(labels)
         all_subj_data.append(x_data)
 
@@ -442,7 +468,8 @@ def prepare_subsequence_dataset(scenario, rescale=True, target_time_to_outcome=6
 
 def prepare_aggregate_dataset(scenario, rescale=True, target_time_to_outcome=6,
                               target_interval=True, restrict_to_first_event=False,
-                              add_lag_features=False, add_rolling_features=False):
+                              add_lag_features=False, add_rolling_features=False,
+                              add_nihss_delta_features=False, nihss_std=None):
     """
     Prepares the dataset as an aggregate dataset (one sample per timepoint) and returns the train and validation sets.
     (only used for XGB model)
@@ -453,15 +480,19 @@ def prepare_aggregate_dataset(scenario, rescale=True, target_time_to_outcome=6,
         target_time_to_outcome (int): number of timesteps to predict in the future
         target_interval (bool): whether target an interval (between current time_step and target_time_to_outcome) or a single timestep
         restrict_to_first_event (bool): whether to restrict to the first event or not (if True, only the first event is considered for the label)
+        add_nihss_delta_features (bool): whether to add NIHSS distance-to-END features
+        nihss_std (float): original std of max_NIHSS (normalisation_parameters.csv), required if add_nihss_delta_features
     """
     X_train, X_val, y_train, y_val = scenario
 
     train_data, train_labels = aggregate_and_label_timeseries(X_train, y_train, target_time_to_outcome,
                                                               target_interval=target_interval, restrict_to_first_event=restrict_to_first_event,
-                                                              add_lag_features=add_lag_features, add_rolling_features=add_rolling_features)
+                                                              add_lag_features=add_lag_features, add_rolling_features=add_rolling_features,
+                                                              add_nihss_delta_features=add_nihss_delta_features, nihss_std=nihss_std)
     val_data, val_labels = aggregate_and_label_timeseries(X_val, y_val, target_time_to_outcome,
                                                           target_interval=target_interval, restrict_to_first_event=restrict_to_first_event,
-                                                          add_lag_features=add_lag_features, add_rolling_features=add_rolling_features)
+                                                          add_lag_features=add_lag_features, add_rolling_features=add_rolling_features,
+                                                          add_nihss_delta_features=add_nihss_delta_features, nihss_std=nihss_std)
 
     train_data = np.concatenate(train_data)
     train_labels = np.concatenate(train_labels)

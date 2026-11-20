@@ -165,6 +165,26 @@ Captures the **direction and rate** of recent change. A positive slope means the
 
 ---
 
+## Optional: NIHSS Delta Features (`add_nihss_delta_features=True`)
+
+Four causal features on `max_NIHSS` making the distance to the END label threshold (rise >= 4 points) explicit. Requires `nihss_std`: `original_std` of `max_NIHSS` in the preprocessing `logs_*/normalisation_parameters.csv` (6.7127 for `gsu_Extraction_20220815_prepro_30012026_154047`). One NIHSS point = `1 / nihss_std` in normalised units. MIMIC is normalised with the GSU reference parameters, so the same value applies.
+
+### 13. Delta to cumulative min
+
+`nihss(t) - min(nihss[0..t])` (normalised units).
+
+### 14. Delta to running baseline
+
+`nihss(t) - baseline(t)`, baseline = running min, reset to `nihss(t)` once the delta reaches 4 points (mirrors END labelling with multiple events). Example in points: `[5, 3, 7, 7, 9] -> [0, 0, 4, 0, 2]`.
+
+### 15. Hours since last NIHSS change
+
+0 at `t=0` and at each change; +1 per hour otherwise.
+
+### 16. Number of NIHSS changes so far
+
+---
+
 ## Feature Count Summary
 
 | Configuration | Features per timestep | Total (flattened) |
@@ -173,8 +193,9 @@ Captures the **direction and rate** of recent change. A positive slope means the
 | + Lag | `9 * n_raw + 1` | 825 |
 | + Rolling | `10 * n_raw + 1` | 928 |
 | + Lag + Rolling | `12 * n_raw + 1` | 1134 |
+| + Lag + Rolling + NIHSS delta | `12 * n_raw + 5` | 1138 |
 
-Where `n_raw` = number of original features (typically ~88 for END prediction with imaging). The `+1` accounts for the timestep index (a single scalar, not per-feature).
+Where `n_raw` = number of original features (typically ~88 for END prediction with imaging). The `+1` accounts for the timestep index (a single scalar, not per-feature). NIHSS delta adds 4 scalar features.
 
 ---
 
@@ -194,6 +215,7 @@ aggregate_features_over_time()
     |-- timestep index
     |-- [optional] lag-2, lag-3
     |-- [optional] rolling mean, rolling std, rolling trend
+    |-- [optional] NIHSS delta to cummin / baseline, hours since change, n changes
     |
     v
 Concatenate along feature axis -> (n_patients, 72, n_total_features)

@@ -110,9 +110,58 @@ def _rolling_trend(features, w):
     return trend
 
 
+# END label: NIHSS rise of >= 4 points above running baseline
+END_MIN_NIHSS_DELTA = 4
+# Float slack (in NIHSS points) for the threshold comparison on normalised values
+NIHSS_DELTA_TOLERANCE = 1e-3
+
+
+def _nihss_delta_features(features, nihss_index, nihss_point):
+    """
+    Causal NIHSS distance-to-END features, shape (n_samples, n_ts, 4):
+      0. NIHSS - cumulative min
+      1. NIHSS - running baseline (baseline resets to current value once delta >= 4 points, as in END label)
+      2. hours since NIHSS last changed
+      3. number of NIHSS changes so far
+    Example (raw points): [5, 3, 7, 7, 9] -> d_cummin [0, 0, 4, 4, 6], d_baseline [0, 0, 4, 0, 2]
+
+    :param features: (n_samples, n_ts, n_features), normalised
+    :param nihss_index: column of NIHSS in features
+    :param nihss_point: one NIHSS point in normalised units (1 / normalisation std)
+    """
+    nihss = features[:, :, nihss_index]
+    n_ts = nihss.shape[1]
+
+    # Distance to cumulative minimum
+    delta_to_cummin = nihss - np.minimum.accumulate(nihss, 1)
+
+    # Distance to running baseline; baseline resets after each END-sized rise
+    delta_to_baseline = np.zeros_like(nihss)
+    baseline = nihss[:, 0].copy()
+    threshold = (END_MIN_NIHSS_DELTA - NIHSS_DELTA_TOLERANCE) * nihss_point
+    for t in range(n_ts):
+        baseline = np.minimum(baseline, nihss[:, t])
+        delta_to_baseline[:, t] = nihss[:, t] - baseline
+        baseline = np.where(delta_to_baseline[:, t] >= threshold, nihss[:, t], baseline)
+
+    # Change indicator (first timestep never counts as change)
+    changed = np.zeros_like(nihss, dtype=bool)
+    changed[:, 1:] = np.diff(nihss, axis=1) != 0
+
+    # Hours since last change (counted from t=0 if no change yet)
+    hours_since_change = np.zeros_like(nihss)
+    for t in range(1, n_ts):
+        hours_since_change[:, t] = np.where(changed[:, t], 0, hours_since_change[:, t - 1] + 1)
+
+    n_changes = np.cumsum(changed, 1).astype(nihss.dtype)
+
+    return np.stack([delta_to_cummin, delta_to_baseline, hours_since_change, n_changes], 2)
+
+
 def aggregate_features_over_time(features, labels, moving_average=False, n=3,
                                  add_lag_features=False, add_rolling_features=False,
-                                 rolling_window=6):
+                                 rolling_window=6,
+                                 add_nihss_delta_features=False, nihss_index=None, nihss_point=None):
     """
     This function aggregates the features over time. Instead of having one row per case_admission_id and one column per feature over time,
     we have one row per case_admission_id and one column per feature aggregated over time (mean, min, max) for each timestep.
@@ -125,6 +174,9 @@ def aggregate_features_over_time(features, labels, moving_average=False, n=3,
     :param add_lag_features: if True, add lagged values at t-2 and t-3
     :param add_rolling_features: if True, add rolling window mean, std, and trend
     :param rolling_window: window size in timesteps for rolling features (default: 6 hours)
+    :param add_nihss_delta_features: if True, add 4 NIHSS distance-to-END features (see _nihss_delta_features)
+    :param nihss_index: NIHSS column in features (required if add_nihss_delta_features)
+    :param nihss_point: one NIHSS point in normalised units (required if add_nihss_delta_features)
     """
     avg_features = np.cumsum(features, 1) / (np.arange(1, features.shape[1] + 1)[None, :, None])
     if moving_average:
@@ -163,6 +215,11 @@ def aggregate_features_over_time(features, labels, moving_average=False, n=3,
         roll_std = _rolling_std(features, roll_mean, w)
         roll_trend = _rolling_trend(features, w)
         feature_list.extend([roll_mean, roll_std, roll_trend])
+
+    if add_nihss_delta_features:
+        if nihss_index is None or nihss_point is None:
+            raise ValueError('add_nihss_delta_features requires nihss_index and nihss_point')
+        feature_list.append(_nihss_delta_features(features, nihss_index, nihss_point))
 
     all_features = np.concatenate(feature_list, 2)
     all_features = all_features.reshape(-1, all_features.shape[-1])

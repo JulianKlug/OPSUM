@@ -92,11 +92,14 @@ def launch_gridsearch_xgb(data_splits_path:str, output_folder:str, gridsearch_co
 
     add_lag_features = gridsearch_config.get('add_lag_features', False)
     add_rolling_features = gridsearch_config.get('add_rolling_features', False)
+    add_nihss_delta_features = gridsearch_config.get('add_nihss_delta_features', False)
     all_datasets = [prepare_aggregate_dataset(x, rescale=True, target_time_to_outcome=6,
                                                 target_interval=gridsearch_config['target_interval'],
                                                 restrict_to_first_event=gridsearch_config['restrict_to_first_event'],
                                                 add_lag_features=add_lag_features,
                                                 add_rolling_features=add_rolling_features,
+                                                add_nihss_delta_features=add_nihss_delta_features,
+                                                nihss_std=gridsearch_config.get('nihss_std'),
                                               ) for x in splits]
 
 
@@ -216,6 +219,8 @@ def get_score_xgb(trial, ds, data_splits_path, output_folder,outcome, gridsearch
         run_performance_df['moving_average'] = False
         run_performance_df['add_lag_features'] = gridsearch_config.get('add_lag_features', False)
         run_performance_df['add_rolling_features'] = gridsearch_config.get('add_rolling_features', False)
+        run_performance_df['add_nihss_delta_features'] = gridsearch_config.get('add_nihss_delta_features', False)
+        run_performance_df['nihss_std'] = gridsearch_config.get('nihss_std')
         run_performance_df['n_features'] = fold_X_train.shape[1]
         run_performance_df['outcome'] = outcome
 
@@ -250,6 +255,8 @@ def get_score_xgb(trial, ds, data_splits_path, output_folder,outcome, gridsearch
     d['restrict_to_first_event'] = gridsearch_config['restrict_to_first_event']
     d['add_lag_features'] = gridsearch_config.get('add_lag_features', False)
     d['add_rolling_features'] = gridsearch_config.get('add_rolling_features', False)
+    d['add_nihss_delta_features'] = gridsearch_config.get('add_nihss_delta_features', False)
+    d['nihss_std'] = gridsearch_config.get('nihss_std')
     d['n_features'] = int(ds[0][0].shape[1])
     d['median_val_auprc'] = float(np.median(val_auprc))
     d['median_val_auc'] = float(np.median(val_auroc))
@@ -306,16 +313,19 @@ def retrain_on_all_data(data_splits_path: str, config: dict, output_dir: str):
 
     add_lag_features = config.get('add_lag_features', False)
     add_rolling_features = config.get('add_rolling_features', False)
+    add_nihss_delta_features = config.get('add_nihss_delta_features', False)
     target_interval = config.get('target_interval', 1)
     restrict_to_first_event = config.get('restrict_to_first_event', 0)
 
-    print(f"Preparing data (lag={add_lag_features}, rolling={add_rolling_features})...")
+    print(f"Preparing data (lag={add_lag_features}, rolling={add_rolling_features}, nihss_delta={add_nihss_delta_features})...")
     all_data, all_labels = aggregate_and_label_timeseries(
         X_all, y_all, target_time_to_outcome=6,
         target_interval=target_interval,
         restrict_to_first_event=restrict_to_first_event,
         add_lag_features=add_lag_features,
         add_rolling_features=add_rolling_features,
+        add_nihss_delta_features=add_nihss_delta_features,
+        nihss_std=config.get('nihss_std'),
     )
 
     all_data = np.concatenate(all_data)
@@ -497,15 +507,18 @@ def evaluate_with_threshold_tuning(data_splits_path: str, config: dict, output_d
 
     add_lag_features = config.get('add_lag_features', False)
     add_rolling_features = config.get('add_rolling_features', False)
+    add_nihss_delta_features = config.get('add_nihss_delta_features', False)
     target_interval = config.get('target_interval', 1)
     restrict_to_first_event = config.get('restrict_to_first_event', 0)
 
-    print(f"Preparing data (lag={add_lag_features}, rolling={add_rolling_features})...")
+    print(f"Preparing data (lag={add_lag_features}, rolling={add_rolling_features}, nihss_delta={add_nihss_delta_features})...")
     all_datasets = [prepare_aggregate_dataset(x, rescale=True, target_time_to_outcome=6,
                                                target_interval=target_interval,
                                                restrict_to_first_event=restrict_to_first_event,
                                                add_lag_features=add_lag_features,
-                                               add_rolling_features=add_rolling_features)
+                                               add_rolling_features=add_rolling_features,
+                                               add_nihss_delta_features=add_nihss_delta_features,
+                                               nihss_std=config.get('nihss_std'))
                     for x in splits]
 
     device = "cuda" if ch.cuda.is_available() else "cpu"
