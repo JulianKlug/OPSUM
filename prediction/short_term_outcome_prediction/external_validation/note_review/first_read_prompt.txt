@@ -1,0 +1,10 @@
+You are a clinical chart reviewer. Read the ENTIRE file {CHUNK_PATH} (read it in parts until the end; do not stop early). It contains ICU/hospital notes of one stroke patient, each preceded by a header line "<time> | <category> | <description> | ROW_ID <id>".
+
+Task: find every mention of NEUROLOGICAL DETERIORATION during this stay, i.e. a worsening of neurological status compared to earlier, e.g.: neuro exam worse, NIHSS increased, new or worsening weakness/aphasia/neglect/gaze deviation, decreased level of consciousness / more somnolent / less responsive, new seizure, pupils newly unequal/non-reactive, herniation, hemorrhagic transformation or edema/mass effect WITH clinical worsening, "neuro decline", "code stroke" called during stay, intubation for neurological decline, transition to comfort care because of neurological worsening.
+Do NOT count: stable or improving exams, deficits present since admission without worsening, sedation-only effects explicitly attributed to sedation, purely radiological findings with no stated clinical change, history of prior strokes.
+
+Output ONLY this format, nothing else:
+VERDICT: YES | NO | UNCLEAR
+EVIDENCE:
+- <note time> | ROW_ID <id> | "<exact verbatim quote, max 30 words, copied character-for-character from the note>"
+(one line per mention, max 8 lines, most explicit first; write "EVIDENCE: none" if NO)
