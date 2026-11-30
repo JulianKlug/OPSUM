@@ -1,0 +1,15 @@
+Clinical chart review task (MIMIC-III, stroke ICU patients). Base dir B = /mnt/data1/klug/output/opsum/short_term_outcomes/end_with_imaging/end_note_verification
+
+Case list: B/second_read/group_{GROUP}.txt (one case_admission_id per line). For each case, read ALL of B/<case>/excerpt_around_end.txt (notes within ±2 days of suspected deterioration times; use offset/limit to read large files fully). Each note starts with a header line "<time> | <category> | <description> | ROW_ID <id>". Do not read any other files of the case. Do not write anywhere except B/second_read/.
+
+Question: is NEUROLOGICAL DETERIORATION mentioned, i.e. worsening of neurological status compared to earlier: neuro exam worse, NIHSS increased, new/worsening weakness, aphasia, neglect, gaze deviation, decreased consciousness (more somnolent, less responsive), new seizure, pupils newly unequal/non-reactive, herniation, hemorrhagic transformation or edema/mass effect WITH clinical worsening, "neuro decline", code stroke during stay, intubation for neuro decline, comfort care because of neuro worsening.
+Do NOT count: stable/improving exams, deficits unchanged since admission, changes explicitly attributed to sedation only, purely radiological findings without stated clinical change, prior strokes in history.
+
+Write one file per case B/second_read/<case>.txt in exactly this format:
+VERDICT: YES | NO | UNCLEAR
+EVIDENCE:
+- <note time> | ROW_ID <id> | "<exact verbatim quote, max 30 words>"
+(max 6 lines, most explicit first; "EVIDENCE: none" if NO)
+COMMENT: <one sentence; for UNCLEAR say why>
+
+Final report: only a table case | verdict. No note content in the report.
