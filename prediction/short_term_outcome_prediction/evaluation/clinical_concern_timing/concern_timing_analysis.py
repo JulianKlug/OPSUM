@@ -227,14 +227,60 @@ def compare_full_vs_pre_concern(preds: pd.DataFrame, markers: pd.DataFrame, thre
 # Figure
 # ---------------------------------------------------------------------------
 
-def plot_lead_times(events: pd.DataFrame, path: str):
-    with_marker = events.dropna(subset=['alert_bin', 'concern_bin'])
-    fig, ax = plt.subplots(figsize=(6, 4))
-    bins = np.arange(with_marker.alert_to_concern_h.min() - 0.5, with_marker.alert_to_concern_h.max() + 1.5)
-    ax.hist(with_marker.alert_to_concern_h, bins=bins, color='#4C72B0', edgecolor='white')
+MIN_LABELLED_SHARE = 0.05  # narrower bar segments get no % label (would overflow)
+TIMING_STYLE = {  # display order, label, colour (shared by both panels)
+    Timing.NO_MARKER: ('No marker before END', '#1F4E79'),
+    Timing.BEFORE: ('Alert before concern', '#4C72B0'),
+    Timing.SAME_HOUR: ('Same hour', '#BBBBBB'),
+    Timing.AFTER: ('Concern before alert', '#DD8452'),
+}
+
+
+def _plot_timing_bar(ax, detected: pd.DataFrame):
+    """Panel A: all detected events split by timing category (100% stacked bar)."""
+    counts = detected.timing.value_counts()
+    left = 0
+    for timing, (label, colour) in TIMING_STYLE.items():
+        n = counts.get(timing.value, 0)
+        ax.barh(0, n, left=left, color=colour, edgecolor='white', label=f'{label} (n = {n})')
+        if n / len(detected) >= MIN_LABELLED_SHARE:
+            ax.text(left + n / 2, 0, f'{n / len(detected):.0%}', ha='center', va='center', color='white',
+                    fontsize=8)
+        left += n
+
+    ax.set_xlim(0, len(detected))
+    ax.set_yticks([])
+    ax.set_xlabel(f'Detected END events (n = {len(detected)})')
+    ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.75), ncol=2, frameon=False, fontsize=8)
+
+
+def _plot_lead_time_hist(ax, with_marker: pd.DataFrame):
+    """Panel B: concern - alert interval for events with a marker, coloured by side of 0."""
+    lead = with_marker.alert_to_concern_h
+    bins = np.arange(lead.min() - 0.5, lead.max() + 1.5)
+    by_timing = [lead[with_marker.timing == t.value] for t in TIMING_STYLE if t != Timing.NO_MARKER]
+    colours = [c for t, (_, c) in TIMING_STYLE.items() if t != Timing.NO_MARKER]
+    ax.hist(by_timing, bins=bins, color=colours, edgecolor='white', stacked=True)
     ax.axvline(0.5, color='black', linestyle='--', linewidth=1)
     ax.set_xlabel('Concern marker − first alert (h)\n(> 0: alert precedes concern)')
-    ax.set_ylabel('END events')
+    ax.set_ylabel(f'Detected END events\nwith marker (n = {len(with_marker)})')
+
+
+def plot_lead_times(events: pd.DataFrame, path: str):
+    """
+    A | [ no marker | alert first | same | concern first ]   all detected events
+    B | histogram of C - A                                    events with a marker
+    """
+    detected = events.dropna(subset=['alert_bin'])
+    with_marker = detected.dropna(subset=['concern_bin'])
+
+    fig, (ax_bar, ax_hist) = plt.subplots(2, 1, figsize=(6, 5), gridspec_kw={'height_ratios': [1, 4]})
+    _plot_timing_bar(ax_bar, detected)
+    _plot_lead_time_hist(ax_hist, with_marker)
+
+    for ax, letter in [(ax_bar, 'A'), (ax_hist, 'B')]:
+        ax.text(-0.12, 1.05, letter, transform=ax.transAxes, fontsize=12, fontweight='bold')
+
     fig.tight_layout()
     fig.savefig(path, dpi=300)
     plt.close(fig)
