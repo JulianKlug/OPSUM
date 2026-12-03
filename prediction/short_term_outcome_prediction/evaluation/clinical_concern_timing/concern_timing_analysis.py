@@ -47,6 +47,15 @@ SEED = 42
 DEFAULT_THRESHOLD = 0.5
 PRIMARY_THRESHOLD = 'youden_j'
 ANY_MARKER = 'any'
+ANY_WITH_BP = 'any_with_bp'
+# marker sets for "first concern"; BP_SURGE only in the sub-analysis
+# (BP checks intensify in 99% of END and 95% of non-END patients -> not specific to concern)
+MARKER_SETS = {
+    ANY_MARKER: [Marker.NIHSS_SURGE.value, Marker.FIO2_RISE.value],
+    ANY_WITH_BP: [m.value for m in Marker],
+    **{m.value: [m.value] for m in Marker},
+}
+WITH_BP_SUFFIX = '_with_bp'
 
 
 class Timing(str, Enum):
@@ -120,8 +129,7 @@ def event_lead_times(preds: pd.DataFrame, y_df: pd.DataFrame, markers: pd.DataFr
       A = first ts in [E-6, E-1] with prob >= threshold
       C = first marker bin in (previous END bin, E]
     """
-    if marker_type != ANY_MARKER:
-        markers = markers[markers.marker == marker_type]
+    markers = markers[markers.marker.isin(MARKER_SETS[marker_type])]
     marker_bins = markers.assign(bin=np.floor(markers.relative_hour).astype(int))
 
     rows = []
@@ -325,7 +333,7 @@ def run(test_data_path: str, model_dir: str, raw_dir: str, features_path: str, o
     thresholds = load_thresholds(threshold_path)
     all_events, summaries = [], []
     for thr_name, thr in thresholds.items():
-        for marker_type in [ANY_MARKER] + [m.value for m in Marker]:
+        for marker_type in MARKER_SETS:
             ev = event_lead_times(preds, y_valid, markers, thr, marker_type)
             all_events.append(ev.assign(threshold_name=thr_name, threshold=thr, marker_type=marker_type))
             summaries.append({'threshold_name': thr_name, 'threshold': thr, 'marker_type': marker_type,
@@ -334,12 +342,15 @@ def run(test_data_path: str, model_dir: str, raw_dir: str, features_path: str, o
     events_df.to_csv(os.path.join(output_dir, 'per_event_lead_times.csv'), index=False)
     pd.DataFrame(summaries).to_csv(os.path.join(output_dir, 'lead_time_summary.csv'), index=False)
 
-    primary = events_df[(events_df.threshold_name == PRIMARY_THRESHOLD) & (events_df.marker_type == ANY_MARKER)]
-    plot_lead_times(primary, os.path.join(output_dir, 'alert_to_concern_lead_time.png'))
+    # primary (NIHSS + FiO2) and sub-analysis (+ BP) -> figure and pre-concern metrics each
+    for marker_set, suffix in [(ANY_MARKER, ''), (ANY_WITH_BP, WITH_BP_SUFFIX)]:
+        primary = events_df[(events_df.threshold_name == PRIMARY_THRESHOLD) & (events_df.marker_type == marker_set)]
+        plot_lead_times(primary, os.path.join(output_dir, f'alert_to_concern_lead_time{suffix}.png'))
 
-    # 4. pre-concern evaluation
-    metrics = compare_full_vs_pre_concern(preds, markers, thresholds)
-    metrics.to_csv(os.path.join(output_dir, 'pre_concern_vs_full_metrics.csv'), index=False)
+        # 4. pre-concern evaluation
+        set_markers = markers[markers.marker.isin(MARKER_SETS[marker_set])]
+        metrics = compare_full_vs_pre_concern(preds, set_markers, thresholds)
+        metrics.to_csv(os.path.join(output_dir, f'pre_concern_vs_full_metrics{suffix}.csv'), index=False)
     print(f'Results saved to {output_dir}')
 
 
