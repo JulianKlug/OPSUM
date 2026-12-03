@@ -7,6 +7,9 @@ Markers (relative hours from t0):
   (e.g. routine q4h, then a check 1h later -> surge).
 - FIO2_RISE: an FiO2 value >= FIO2_RISE_PCT points above the previous one
   (e.g. 21% -> 25%, i.e. +1 L/min O2).
+- BP_SURGE: as NIHSS_SURGE, on systolic blood pressure measurements
+  (sub-analysis only, not part of the primary marker set: fires in 99% of END
+  and 95% of non-END patients -> reflects routine monitoring, not concern).
 
 Layers:
     raw csv (Extraction_YYYYMMDD)
@@ -45,6 +48,7 @@ EDS_FILE = 'eds_j1.csv'
 
 NIHSS = 'NIHSS'
 FIO2 = 'FIO2'
+SYSTOLIC_BP = 'systolic_blood_pressure'
 # scales among selected variables -> contribute to t0
 T0_SCALES = [NIHSS, 'Glasgow Coma Scale']
 
@@ -52,6 +56,7 @@ T0_SCALES = [NIHSS, 'Glasgow Coma Scale']
 class Marker(str, Enum):
     NIHSS_SURGE = 'nihss_surge'
     FIO2_RISE = 'fio2_rise'
+    BP_SURGE = 'bp_surge'
 
 
 # ---------------------------------------------------------------------------
@@ -63,8 +68,21 @@ def detect_nihss_ascertainment_surge(nihss_df: pd.DataFrame) -> pd.DataFrame:
     nihss_df: case_admission_id, relative_hour (one row per NIHSS assessment)
     Returns: case_admission_id, marker, relative_hour (one row per surge assessment)
     """
+    return _detect_ascertainment_surge(nihss_df, Marker.NIHSS_SURGE)
+
+
+def detect_bp_ascertainment_surge(bp_df: pd.DataFrame) -> pd.DataFrame:
+    """
+    bp_df: case_admission_id, relative_hour (one row per blood pressure measurement)
+    Returns: case_admission_id, marker, relative_hour (one row per surge measurement)
+    """
+    return _detect_ascertainment_surge(bp_df, Marker.BP_SURGE)
+
+
+def _detect_ascertainment_surge(df: pd.DataFrame, marker: Marker) -> pd.DataFrame:
+    """Assessment interval < SURGE_INTERVAL_RATIO x the patient's running median interval."""
     rows = []
-    for cid, subj in nihss_df.groupby('case_admission_id'):
+    for cid, subj in df.groupby('case_admission_id'):
         # duplicates at the same minute are one assessment
         times = np.sort(subj['relative_hour'].unique())
         intervals = np.diff(times)  # intervals[i - 1] = times[i] - times[i - 1]
@@ -74,7 +92,7 @@ def detect_nihss_ascertainment_surge(nihss_df: pd.DataFrame) -> pd.DataFrame:
             prior_median = np.median(intervals[:i - 1])
             if intervals[i - 1] >= SURGE_INTERVAL_RATIO * prior_median:
                 continue
-            rows.append((cid, Marker.NIHSS_SURGE.value, times[i]))
+            rows.append((cid, marker.value, times[i]))
 
     return pd.DataFrame(rows, columns=['case_admission_id', 'marker', 'relative_hour'])
 
@@ -210,6 +228,12 @@ def relative_vitals(raw: dict, t0: pd.DataFrame) -> pd.DataFrame:
     return _to_relative_hours(raw['vitals'], t0)[['case_admission_id', 'vital_name', 'relative_hour']]
 
 
+def relative_bp(raw: dict, t0: pd.DataFrame) -> pd.DataFrame:
+    # systolic and diastolic share a timestamp -> systolic alone marks each measurement
+    vitals = relative_vitals(raw, t0)
+    return vitals[vitals.vital_name == SYSTOLIC_BP][['case_admission_id', 'relative_hour']]
+
+
 def relative_fio2(raw: dict, t0: pd.DataFrame) -> pd.DataFrame:
     """
     Recorded FiO2 (%) from ventilation + vitals tables, as in variable_database_assembly.
@@ -231,4 +255,5 @@ def compute_markers(raw: dict, t0: pd.DataFrame) -> pd.DataFrame:
     """All concern markers within [0, TIME_RANGE_H] h. Columns: case_admission_id, marker, relative_hour."""
     nihss_markers = detect_nihss_ascertainment_surge(relative_nihss(raw, t0))
     fio2_markers = detect_fio2_rise(relative_fio2(raw, t0))
-    return pd.concat([nihss_markers, fio2_markers], ignore_index=True)
+    bp_markers = detect_bp_ascertainment_surge(relative_bp(raw, t0))
+    return pd.concat([nihss_markers, fio2_markers, bp_markers], ignore_index=True)

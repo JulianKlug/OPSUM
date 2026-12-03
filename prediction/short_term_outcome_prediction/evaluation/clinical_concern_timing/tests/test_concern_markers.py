@@ -1,7 +1,7 @@
 import pandas as pd
 
 from prediction.short_term_outcome_prediction.evaluation.clinical_concern_timing.concern_markers import \
-    detect_nihss_ascertainment_surge, detect_fio2_rise, Marker
+    detect_nihss_ascertainment_surge, detect_bp_ascertainment_surge, detect_fio2_rise, Marker
 
 
 def _nihss(times, cid='p1'):
@@ -61,3 +61,10 @@ def test_markers_per_patient_independent():
 def test_fio2_simultaneous_records_not_a_rise():
     # same time documented in two tables (21 and 28) -> one value, no rise
     assert detect_fio2_rise(_fio2([1, 1, 5], [21, 28, 28])).empty
+
+
+def test_bp_surge_after_routine_cadence():
+    # q1h routine, then measurement 15 min after previous -> surge at 4.25
+    markers = detect_bp_ascertainment_surge(_nihss([0, 1, 2, 3, 4, 4.25]))
+    assert markers.relative_hour.tolist() == [4.25]
+    assert markers.marker.iloc[0] == Marker.BP_SURGE.value

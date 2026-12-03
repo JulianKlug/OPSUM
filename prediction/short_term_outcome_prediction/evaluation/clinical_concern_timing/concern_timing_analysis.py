@@ -47,6 +47,15 @@ SEED = 42
 DEFAULT_THRESHOLD = 0.5
 PRIMARY_THRESHOLD = 'youden_j'
 ANY_MARKER = 'any'
+ANY_WITH_BP = 'any_with_bp'
+# marker sets for "first concern"; BP_SURGE only in the sub-analysis
+# (BP checks intensify in 99% of END and 95% of non-END patients -> not specific to concern)
+MARKER_SETS = {
+    ANY_MARKER: [Marker.NIHSS_SURGE.value, Marker.FIO2_RISE.value],
+    ANY_WITH_BP: [m.value for m in Marker],
+    **{m.value: [m.value] for m in Marker},
+}
+WITH_BP_SUFFIX = '_with_bp'
 
 
 class Timing(str, Enum):
@@ -120,8 +129,7 @@ def event_lead_times(preds: pd.DataFrame, y_df: pd.DataFrame, markers: pd.DataFr
       A = first ts in [E-6, E-1] with prob >= threshold
       C = first marker bin in (previous END bin, E]
     """
-    if marker_type != ANY_MARKER:
-        markers = markers[markers.marker == marker_type]
+    markers = markers[markers.marker.isin(MARKER_SETS[marker_type])]
     marker_bins = markers.assign(bin=np.floor(markers.relative_hour).astype(int))
 
     rows = []
@@ -227,14 +235,60 @@ def compare_full_vs_pre_concern(preds: pd.DataFrame, markers: pd.DataFrame, thre
 # Figure
 # ---------------------------------------------------------------------------
 
-def plot_lead_times(events: pd.DataFrame, path: str):
-    with_marker = events.dropna(subset=['alert_bin', 'concern_bin'])
-    fig, ax = plt.subplots(figsize=(6, 4))
-    bins = np.arange(with_marker.alert_to_concern_h.min() - 0.5, with_marker.alert_to_concern_h.max() + 1.5)
-    ax.hist(with_marker.alert_to_concern_h, bins=bins, color='#4C72B0', edgecolor='white')
+MIN_LABELLED_SHARE = 0.05  # narrower bar segments get no % label (would overflow)
+TIMING_STYLE = {  # display order, label, colour (shared by both panels)
+    Timing.NO_MARKER: ('No marker before END', '#1F4E79'),
+    Timing.BEFORE: ('Alert before concern', '#4C72B0'),
+    Timing.SAME_HOUR: ('Same hour', '#BBBBBB'),
+    Timing.AFTER: ('Concern before alert', '#DD8452'),
+}
+
+
+def _plot_timing_bar(ax, detected: pd.DataFrame):
+    """Panel A: all detected events split by timing category (100% stacked bar)."""
+    counts = detected.timing.value_counts()
+    left = 0
+    for timing, (label, colour) in TIMING_STYLE.items():
+        n = counts.get(timing.value, 0)
+        ax.barh(0, n, left=left, color=colour, edgecolor='white', label=f'{label} (n = {n})')
+        if n / len(detected) >= MIN_LABELLED_SHARE:
+            ax.text(left + n / 2, 0, f'{n / len(detected):.0%}', ha='center', va='center', color='white',
+                    fontsize=8)
+        left += n
+
+    ax.set_xlim(0, len(detected))
+    ax.set_yticks([])
+    ax.set_xlabel(f'Detected END events (n = {len(detected)})')
+    ax.legend(loc='upper center', bbox_to_anchor=(0.5, -0.75), ncol=2, frameon=False, fontsize=8)
+
+
+def _plot_lead_time_hist(ax, with_marker: pd.DataFrame):
+    """Panel B: concern - alert interval for events with a marker, coloured by side of 0."""
+    lead = with_marker.alert_to_concern_h
+    bins = np.arange(lead.min() - 0.5, lead.max() + 1.5)
+    by_timing = [lead[with_marker.timing == t.value] for t in TIMING_STYLE if t != Timing.NO_MARKER]
+    colours = [c for t, (_, c) in TIMING_STYLE.items() if t != Timing.NO_MARKER]
+    ax.hist(by_timing, bins=bins, color=colours, edgecolor='white', stacked=True)
     ax.axvline(0.5, color='black', linestyle='--', linewidth=1)
     ax.set_xlabel('Concern marker − first alert (h)\n(> 0: alert precedes concern)')
-    ax.set_ylabel('END events')
+    ax.set_ylabel(f'Detected END events\nwith marker (n = {len(with_marker)})')
+
+
+def plot_lead_times(events: pd.DataFrame, path: str):
+    """
+    A | [ no marker | alert first | same | concern first ]   all detected events
+    B | histogram of C - A                                    events with a marker
+    """
+    detected = events.dropna(subset=['alert_bin'])
+    with_marker = detected.dropna(subset=['concern_bin'])
+
+    fig, (ax_bar, ax_hist) = plt.subplots(2, 1, figsize=(6, 5), gridspec_kw={'height_ratios': [1, 4]})
+    _plot_timing_bar(ax_bar, detected)
+    _plot_lead_time_hist(ax_hist, with_marker)
+
+    for ax, letter in [(ax_bar, 'A'), (ax_hist, 'B')]:
+        ax.text(-0.12, 1.05, letter, transform=ax.transAxes, fontsize=12, fontweight='bold')
+
     fig.tight_layout()
     fig.savefig(path, dpi=300)
     plt.close(fig)
@@ -279,7 +333,7 @@ def run(test_data_path: str, model_dir: str, raw_dir: str, features_path: str, o
     thresholds = load_thresholds(threshold_path)
     all_events, summaries = [], []
     for thr_name, thr in thresholds.items():
-        for marker_type in [ANY_MARKER] + [m.value for m in Marker]:
+        for marker_type in MARKER_SETS:
             ev = event_lead_times(preds, y_valid, markers, thr, marker_type)
             all_events.append(ev.assign(threshold_name=thr_name, threshold=thr, marker_type=marker_type))
             summaries.append({'threshold_name': thr_name, 'threshold': thr, 'marker_type': marker_type,
@@ -288,12 +342,15 @@ def run(test_data_path: str, model_dir: str, raw_dir: str, features_path: str, o
     events_df.to_csv(os.path.join(output_dir, 'per_event_lead_times.csv'), index=False)
     pd.DataFrame(summaries).to_csv(os.path.join(output_dir, 'lead_time_summary.csv'), index=False)
 
-    primary = events_df[(events_df.threshold_name == PRIMARY_THRESHOLD) & (events_df.marker_type == ANY_MARKER)]
-    plot_lead_times(primary, os.path.join(output_dir, 'alert_to_concern_lead_time.png'))
+    # primary (NIHSS + FiO2) and sub-analysis (+ BP) -> figure and pre-concern metrics each
+    for marker_set, suffix in [(ANY_MARKER, ''), (ANY_WITH_BP, WITH_BP_SUFFIX)]:
+        primary = events_df[(events_df.threshold_name == PRIMARY_THRESHOLD) & (events_df.marker_type == marker_set)]
+        plot_lead_times(primary, os.path.join(output_dir, f'alert_to_concern_lead_time{suffix}.png'))
 
-    # 4. pre-concern evaluation
-    metrics = compare_full_vs_pre_concern(preds, markers, thresholds)
-    metrics.to_csv(os.path.join(output_dir, 'pre_concern_vs_full_metrics.csv'), index=False)
+        # 4. pre-concern evaluation
+        set_markers = markers[markers.marker.isin(MARKER_SETS[marker_set])]
+        metrics = compare_full_vs_pre_concern(preds, set_markers, thresholds)
+        metrics.to_csv(os.path.join(output_dir, f'pre_concern_vs_full_metrics{suffix}.csv'), index=False)
     print(f'Results saved to {output_dir}')
 
 
