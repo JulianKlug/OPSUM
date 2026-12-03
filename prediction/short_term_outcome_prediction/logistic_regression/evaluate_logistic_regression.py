@@ -3,6 +3,7 @@ import argparse
 import json
 import pickle
 from datetime import datetime
+from enum import Enum
 
 import numpy as np
 import pandas as pd
@@ -13,6 +14,19 @@ from sklearn.preprocessing import StandardScaler
 
 from prediction.utils.scoring import precision, recall, specificity
 from prediction.utils.utils import ensure_dir
+from prediction.short_term_outcome_prediction.timeseries_decomposition import aggregate_and_label_timeseries
+
+
+class FeatureRepresentation(Enum):
+    """Input representation for logistic regression.
+
+    RAW: 103 current hourly values only.
+    ENGINEERED: same 1,134 longitudinal features as XGBoost (cumulative
+    aggregates, rate of change, lags, rolling stats), to isolate the
+    effect of model class from feature engineering.
+    """
+    RAW = 'raw_values_only'
+    ENGINEERED = 'engineered_longitudinal'
 
 
 def raw_features_and_labels(timeseries, y_df, target_time_to_outcome=6, target_interval=True):
@@ -66,7 +80,19 @@ def raw_features_and_labels(timeseries, y_df, target_time_to_outcome=6, target_i
     return all_subj_data, all_subj_labels
 
 
-def prepare_raw_features_dataset(scenario, target_time_to_outcome=6, target_interval=True):
+def features_and_labels(timeseries, y_df, representation: FeatureRepresentation,
+                        target_time_to_outcome=6, target_interval=True):
+    """Per-patient features and labels in the requested representation."""
+    if representation == FeatureRepresentation.RAW:
+        return raw_features_and_labels(timeseries, y_df, target_time_to_outcome, target_interval)
+
+    # Identical feature pipeline to the final XGBoost model (lag + rolling enabled)
+    return aggregate_and_label_timeseries(timeseries, y_df, target_time_to_outcome, target_interval,
+                                          add_lag_features=True, add_rolling_features=True)
+
+
+def prepare_raw_features_dataset(scenario, target_time_to_outcome=6, target_interval=True,
+                                 representation: FeatureRepresentation = FeatureRepresentation.RAW):
     """Prepare raw-feature train/val arrays from a single CV fold.
 
     Args:
@@ -80,10 +106,10 @@ def prepare_raw_features_dataset(scenario, target_time_to_outcome=6, target_inte
     """
     X_train, X_val, y_train, y_val = scenario
 
-    train_data, train_labels = raw_features_and_labels(
-        X_train, y_train, target_time_to_outcome, target_interval)
-    val_data, val_labels = raw_features_and_labels(
-        X_val, y_val, target_time_to_outcome, target_interval)
+    train_data, train_labels = features_and_labels(
+        X_train, y_train, representation, target_time_to_outcome, target_interval)
+    val_data, val_labels = features_and_labels(
+        X_val, y_val, representation, target_time_to_outcome, target_interval)
 
     train_data = np.concatenate(train_data)
     train_labels = np.concatenate(train_labels)
@@ -102,7 +128,8 @@ def prepare_raw_features_dataset(scenario, target_time_to_outcome=6, target_inte
     return train_data, val_data, train_labels, val_labels, scaler
 
 
-def evaluate_logistic_regression(data_splits_path: str, output_dir: str):
+def evaluate_logistic_regression(data_splits_path: str, output_dir: str,
+                                 representation: FeatureRepresentation = FeatureRepresentation.RAW):
     """Run 5-fold CV evaluation of logistic regression on raw features.
 
     Args:
@@ -122,7 +149,7 @@ def evaluate_logistic_regression(data_splits_path: str, output_dir: str):
     for i, scenario in enumerate(splits):
         print(f"\n--- Fold {i} ---")
         train_data, val_data, train_labels, val_labels, _ = prepare_raw_features_dataset(
-            scenario, target_time_to_outcome=6, target_interval=True)
+            scenario, target_time_to_outcome=6, target_interval=True, representation=representation)
 
         n_features = train_data.shape[1]
         pos_rate = train_labels.sum() / len(train_labels)
@@ -194,7 +221,7 @@ def evaluate_logistic_regression(data_splits_path: str, output_dir: str):
         'class_weight': 'balanced',
         'solver': 'lbfgs',
         'n_features': int(n_features),
-        'feature_type': 'raw_values_only',
+        'feature_type': representation.value,
         'n_folds': len(splits),
         'median_val_auroc': float(np.median(val_aurocs)),
         'median_val_auprc': float(np.median(val_auprcs)),
@@ -212,12 +239,13 @@ def evaluate_logistic_regression(data_splits_path: str, output_dir: str):
     print(f"\n=== Logistic Regression Baseline Results ===")
     print(f"  Median AUROC: {np.median(val_aurocs):.4f}")
     print(f"  Median AUPRC: {np.median(val_auprcs):.4f}")
-    print(f"  Features: {n_features} (raw values only, no temporal aggregation)")
+    print(f"  Features: {n_features} ({representation.value})")
 
     return summary
 
 
-def retrain_on_all_data(data_splits_path: str, output_dir: str):
+def retrain_on_all_data(data_splits_path: str, output_dir: str,
+                        representation: FeatureRepresentation = FeatureRepresentation.RAW):
     """Retrain logistic regression on all available CV data and save the final model.
 
     In k-fold CV, fold 0's train + val = all data. This function combines
@@ -237,8 +265,8 @@ def retrain_on_all_data(data_splits_path: str, output_dir: str):
     X_all = np.concatenate([X_train, X_val], axis=0)
     y_all = pd.concat([y_train, y_val])
 
-    all_data, all_labels = raw_features_and_labels(
-        X_all, y_all, target_time_to_outcome=6, target_interval=True)
+    all_data, all_labels = features_and_labels(
+        X_all, y_all, representation, target_time_to_outcome=6, target_interval=True)
 
     all_data = np.concatenate(all_data)
     all_labels = np.concatenate(all_labels)
@@ -277,7 +305,7 @@ def retrain_on_all_data(data_splits_path: str, output_dir: str):
         'class_weight': 'balanced',
         'solver': 'lbfgs',
         'n_features': n_features,
-        'feature_type': 'raw_values_only',
+        'feature_type': representation.value,
         'n_training_samples': n_samples,
         'n_positive_samples': n_positive,
         'positive_rate': n_positive / n_samples,
@@ -301,11 +329,15 @@ if __name__ == '__main__':
                         help='Output directory for results')
     parser.add_argument('--retrain', action='store_true',
                         help='Also retrain on all data after CV evaluation')
+    parser.add_argument('--features', type=str, default=FeatureRepresentation.RAW.value,
+                        choices=[r.value for r in FeatureRepresentation],
+                        help='Input feature representation')
     args = parser.parse_args()
+    representation = FeatureRepresentation(args.features)
 
-    summary = evaluate_logistic_regression(args.data_splits_path, args.output_dir)
+    summary = evaluate_logistic_regression(args.data_splits_path, args.output_dir, representation)
 
     if args.retrain:
         retrain_dir = os.path.join(args.output_dir, 'final_model')
         print(f"\n--- Retraining on all data ---")
-        retrain_on_all_data(args.data_splits_path, retrain_dir)
+        retrain_on_all_data(args.data_splits_path, retrain_dir, representation)

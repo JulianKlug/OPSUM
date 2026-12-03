@@ -14,7 +14,7 @@ from sklearn.metrics import (roc_auc_score, matthews_corrcoef, accuracy_score,
                              average_precision_score, fbeta_score, roc_curve,
                              precision_recall_curve)
 
-from prediction.short_term_outcome_prediction.logistic_regression.evaluate_logistic_regression import raw_features_and_labels
+from prediction.short_term_outcome_prediction.logistic_regression.evaluate_logistic_regression import FeatureRepresentation, features_and_labels
 from prediction.utils.utils import ensure_dir
 
 
@@ -100,14 +100,15 @@ def test_final_model(test_data_path, model_dir, threshold_results_path=None,
             thresholds[metric_name] = info['median_threshold']
     print(f"Thresholds: {thresholds}")
 
-    # 3. Prepare test data (raw features, no temporal aggregation)
+    # 3. Prepare test data in the representation the model was trained on
     print("Loading and preparing test data...")
     X_test_raw, y_test_raw = ch.load(test_data_path)
     n_patients = X_test_raw.shape[0]
     n_time_steps = X_test_raw.shape[1]
 
-    test_data_list, test_labels_list = raw_features_and_labels(
-        X_test_raw, y_test_raw,
+    representation = FeatureRepresentation(config.get('feature_type', FeatureRepresentation.RAW.value))
+    test_data_list, test_labels_list = features_and_labels(
+        X_test_raw, y_test_raw, representation,
         target_time_to_outcome=6,
         target_interval=True,
     )
@@ -362,7 +363,7 @@ def test_final_model(test_data_path, model_dir, threshold_results_path=None,
     print(f"LOGISTIC REGRESSION TEST RESULTS SUMMARY")
     print(f"{'='*70}")
     print(f"Samples: {n_samples} ({n_positive} positive, {n_positive/n_samples*100:.2f}%)")
-    print(f"Features: {n_features} (raw values only)")
+    print(f"Features: {n_features} ({representation.value})")
     print(f"Bootstrap iterations: {n_bootstrap}")
     print()
 
